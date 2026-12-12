@@ -9,7 +9,8 @@ upstream `main` and stays MIT-licensed; changes are kept small and upstreamable.
 
 - Fork versions are `<next upstream version>-dacull.<n>`, e.g. `1.3.1-dacull.1`,
   so `musefs --version` tells a fork build from an upstream one.
-- Releases are cut by pushing a tag `fork/v<version>`, which runs
+- Releases are cut by a tag `fork/v<version>` (pushed, or created by publishing
+  a release with that new tag in the GitHub web UI), which runs
   `.github/workflows/fork-release.yml`: the workspace tests, then a static
   x86_64 musl binary attached to a GitHub release. Upstream's `release.yml`
   (tags `v*`, crates.io publishing) is not used here.
