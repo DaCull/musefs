@@ -1711,3 +1711,83 @@ fn only_constraint_violations_are_per_file_rejections() {
     let io = crate::error::CoreError::BackingChanged("/a.flac".into());
     assert!(!super::is_store_rejection(&io), "{io}");
 }
+
+/// `(key, value, ordinal)` triples for every text tag of the only track, in
+/// `get_tags` order (key, then ordinal).
+fn stored_text_tags(db: &Db) -> Vec<(String, String, u64)> {
+    let tid = db.list_tracks().unwrap()[0].id;
+    db.get_tags(tid)
+        .unwrap()
+        .into_iter()
+        .map(|t| (t.key, t.value, t.ordinal))
+        .collect()
+}
+
+/// Tag values carrying NUL bytes, as the scanner meets them in real files:
+/// iTunes-style `COMM`/`TXXX` text with trailing terminators, and an ID3v2.4
+/// multi-value separator. A NUL can't survive into the store: synthesis refuses
+/// a DB value with an embedded NUL, so the track would be listed but every
+/// lookup of it would fail.
+fn probed_with_nul_values() -> Probed {
+    probed_with_text_tags(&[
+        ("comment", "0\u{0}\u{0}"), // trailing terminators (iTunPGAP)
+        ("genre", "Rock\u{0}Pop"),  // multi-value separator
+        ("title", "Title\u{0}"),    // single trailing terminator
+        ("lyrics", "\u{0}"),        // nothing but NUL
+        ("artist", "Alice"),        // untouched
+    ])
+}
+
+fn expected_after_nul_split() -> Vec<(String, String, u64)> {
+    [
+        ("artist", "Alice", 0),
+        ("comment", "0", 0),
+        ("genre", "Rock", 0),
+        ("genre", "Pop", 1),
+        ("title", "Title", 0),
+    ]
+    .iter()
+    .map(|(k, v, o)| ((*k).to_string(), (*v).to_string(), *o))
+    .collect()
+}
+
+#[test]
+fn ingest_splits_nul_in_tag_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mp3");
+    std::fs::write(&path, b"x").unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    let db = Db::open_in_memory().unwrap();
+
+    ingest(
+        &db,
+        &path.to_string_lossy(),
+        &meta,
+        probed_with_nul_values(),
+    )
+    .unwrap();
+
+    assert_eq!(stored_text_tags(&db), expected_after_nul_split());
+}
+
+#[test]
+fn ingest_bulk_splits_nul_in_tag_values() {
+    let db = Db::open_in_memory().unwrap();
+    {
+        let mut bw = db.bulk_writer().unwrap();
+        ingest_bulk(
+            &mut bw,
+            "/a.mp3",
+            BackingStamp {
+                size: 1,
+                mtime_ns: 0,
+                ctime_ns: 0,
+            },
+            probed_with_nul_values(),
+        )
+        .unwrap();
+        bw.commit().unwrap();
+    }
+
+    assert_eq!(stored_text_tags(&db), expected_after_nul_split());
+}

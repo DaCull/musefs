@@ -1241,6 +1241,34 @@ fn key_passes_floor(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b >= 0x20)
 }
 
+/// The universal `tags.value` NUL floor: split every value on NUL and drop the
+/// empty pieces, so a value never reaches the store carrying a NUL.
+///
+/// Synthesis refuses a DB value with an embedded NUL (`FormatError::EmbeddedNul`),
+/// so a stored NUL left the track listed but unservable: every lookup failed with
+/// EIO. Real files carry them routinely: trailing terminators and padding on
+/// iTunes-style `COMM`/`TXXX` text, and ID3v2.4's NUL multi-value separator in
+/// frames the format readers pass through whole. Splitting serves both: a padded
+/// `"5\0"` becomes `"5"`, a separated `"Rock\0Pop"` becomes two values (and two
+/// ordinals), and a value that is nothing but NULs is dropped. Applied once, in
+/// the shared ingest body, so it holds for every format and entry point.
+fn split_nul_values(tags: Vec<(String, String)>) -> Vec<(String, String)> {
+    if !tags.iter().any(|(_, v)| v.contains('\0')) {
+        return tags;
+    }
+    let mut out = Vec::with_capacity(tags.len());
+    for (key, value) in tags {
+        if !value.contains('\0') {
+            out.push((key, value));
+            continue;
+        }
+        for piece in value.split('\0').filter(|p| !p.is_empty()) {
+            out.push((key.clone(), piece.to_string()));
+        }
+    }
+    out
+}
+
 /// Every store cap the scanner can trip on an honest read of a legal file,
 /// checked in one place before anything is written (#644).
 ///
@@ -1694,6 +1722,13 @@ fn ingest_into(
     fingerprint: Option<&str>,
     content_hash: Option<&str>,
 ) -> Result<()> {
+    // Before anything is checked or written, so the caps below see the values
+    // that are actually stored. The fingerprint was taken from the raw probe
+    // upstream and is deliberately left as it was.
+    let probed = Probed {
+        tags: split_nul_values(probed.tags),
+        ..probed
+    };
     // The pipeline already rejected an over-cap file in the worker, before the
     // payload was ever buffered. Re-checking here is what makes the direct
     // `ingest` / `ingest_bulk` entry points honour the same contract instead of

@@ -191,6 +191,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A tag value carrying a NUL byte no longer leaves its track unservable. Real
+  files carry them routinely: trailing terminators and padding on iTunes-style
+  `COMM` and `TXXX` text (`iTunPGAP`, `iTunes_CDDB_TrackNumber`, custom `TXXX`
+  descriptions), which the MP3 reader passed through whole. The scanner stored
+  them as read, and synthesis then refused the value, so the track was listed
+  but every lookup failed with EIO (`DB-sourced tag value contains an embedded
+  NUL byte`). Ingest now splits every value on NUL and drops the empty pieces,
+  for every format: a padded `"5\0"` is stored as `"5"`, a separated
+  `"Rock\0Pop"` as two values, and a value of nothing but NULs is dropped.
+  Stores scanned before this keep their NUL values until the affected files are
+  rescanned with `scan --force` or the rows are repaired by an external writer.
+
 - A track that renders to `.musefs-metrics` or `.metadata_never_index` at the
   mount root no longer collides with the synthetic entry the FUSE layer injects
   there ([#681](https://github.com/Sohex/musefs/issues/681)). `readdir` appended
