@@ -1,0 +1,71 @@
+---
+# Release workflow for the DaCull/musefs fork.
+#
+# Upstream's release.yml (tags `v*`) gates on upstream CI and publishes to
+# crates.io, so it can't run here. This builds only the static x86_64 musl
+# binary and attaches it to a GitHub release, on tags `fork/v<version>`,
+# where <version> must equal the workspace version in Cargo.toml.
+name: Fork release
+
+"on":
+  push:
+    tags:
+      - 'fork/v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify tag matches workspace version
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#fork/v}"
+          WS_VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+          echo "tag=$TAG_VERSION workspace=$WS_VERSION"
+          if [ "$TAG_VERSION" != "$WS_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match workspace version $WS_VERSION"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+      - name: Install libfuse3
+        run: ./scripts/apt-install.sh fuse3 libfuse3-dev pkg-config
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Install Zig and cargo-zigbuild
+        env:
+          ZIG_VERSION: "0.14.0"
+          CARGO_ZIGBUILD_VERSION: "0.22.3"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" | tar -xJ
+          echo "$PWD/zig-linux-x86_64-${ZIG_VERSION}" >> "$GITHUB_PATH"
+          curl -fsSL "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${CARGO_ZIGBUILD_VERSION}/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz" \
+            | tar -xJ --strip-components=1 -C "$HOME/.cargo/bin" cargo-zigbuild-x86_64-unknown-linux-musl/cargo-zigbuild
+      - name: Build static x86_64 musl binary
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo zigbuild --release --locked -p musefs --target x86_64-unknown-linux-musl
+      - name: Package
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#fork/v}"
+          NAME="musefs-${VERSION}-x86_64-unknown-linux-musl"
+          mkdir -p dist
+          tar -C target/x86_64-unknown-linux-musl/release -czf "dist/${NAME}.tar.gz" musefs
+          ( cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256" )
+          ls -l dist
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "musefs ${GITHUB_REF_NAME#fork/v} (fork)" \
+            --notes "Fork build of musefs. See FORK.md for what differs from upstream."
